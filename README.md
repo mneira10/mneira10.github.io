@@ -22,6 +22,18 @@ Personal web page with basic personal info, mini js projects and contact info.
 
 Just create a simple http server with node:http-server or node: reload and your're good to go!
 
+### Dev box setup
+
+`box_setup.sh` installs personal tools and config into `$HOME`. `box_doctor.sh` checks
+that everything it sets up is still in place and working, and changes nothing:
+
+    curl -fsSL https://mneira10.github.io/box_setup.sh | bash
+    curl -fsSL https://mneira10.github.io/box_doctor.sh | bash
+
+The doctor marks each check ✓ (ok), ! (warning) or ✗ (problem) with a fix hint, and
+exits non-zero when any check fails. A proxy that was skipped on purpose is only a
+warning. Pass `--no-color` (`| bash -s -- --no-color`) or set `NO_COLOR` for plain output.
+
 ### Agent skills
 
 `box_setup.sh` installs the complete directories in `skills/` into
