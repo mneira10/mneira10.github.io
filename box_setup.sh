@@ -9,6 +9,10 @@
 # Terminals start in zsh; set DEVTOOLS_NO_ZSH=1 to stay in bash.
 #
 #   curl -fsSL https://mneira10.github.io/box_setup.sh | bash
+#
+# To check later that everything is in place, without changing anything:
+#
+#   curl -fsSL https://mneira10.github.io/box_doctor.sh | bash
 set -euo pipefail
 
 BIN_DIR="$HOME/.local/bin"
