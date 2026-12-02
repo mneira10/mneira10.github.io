@@ -141,9 +141,9 @@ install_agent_skills() (
       if [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ]; then
         continue
       fi
-      # Keep pre-existing copies outside the discovery directories, so they don't
-      # appear as duplicate skills. Unrelated skills are never touched.
-      if [ -e "$link" ] && [ ! -L "$link" ]; then
+      # Keep pre-existing copies and links outside the discovery directories, so they
+      # don't appear as duplicate skills. Unrelated skills are never touched.
+      if [ -e "$link" ] || [ -L "$link" ]; then
         mkdir -p "$backups_dir"
         backup="$(mktemp -d "$backups_dir/$agent-$skill.XXXXXX")"
         mv "$link" "$backup/$skill"
@@ -335,6 +335,69 @@ PROXY_RESTART_STAMP="$VERSIONS_DIR/codex-proxy-restarted"
 PROXY_RUNTIME_ID="$(cat /proc/sys/kernel/random/boot_id) $(readlink /proc/self/ns/pid)"
 AGENT_PROXY_CONFIGURED=0
 
+# Copies ~/.codex/config.toml without the devtools blocks, commenting out the user lines
+# they replace: top-level model and model_provider, and any cliproxy provider. It
+# follows strings and multi-line values, so only real keys and table headers count.
+CODEX_CONFIG_AWK="$(cat <<'AWK'
+# Updates ml (the open multi-line string delimiter) and depth (open brackets) after line.
+function scan(line,   i, n, c) {
+  n = length(line)
+  for (i = 1; i <= n; i++) {
+    c = substr(line, i, 1)
+    if (ml != "") {
+      if (ml == "\"\"\"" && c == "\\") i++
+      else if (substr(line, i, 3) == ml) { ml = ""; i += 2 }
+    } else if (substr(line, i, 3) == "\"\"\"" || substr(line, i, 3) == "'''") {
+      ml = substr(line, i, 3); i += 2
+    } else if (c == "\"") {
+      for (i++; i <= n && substr(line, i, 1) != "\""; i++)
+        if (substr(line, i, 1) == "\\") i++
+    } else if (c == "'") {
+      for (i++; i <= n && substr(line, i, 1) != "'"; i++) {}
+    } else if (c == "#") {
+      break
+    } else if (c == "[" || c == "{") {
+      depth++
+    } else if (c == "]" || c == "}") {
+      depth--
+    }
+  }
+  if (depth < 0) depth = 0
+}
+BEGIN {
+  s = "[[:space:]]*"
+  cliproxy = s "(cliproxy|\"cliproxy\"|'cliproxy')" s
+  provider_header = "^" s "\\[" s "model_providers" s "\\." cliproxy "\\]"
+  providers_header = "^" s "\\[" s "model_providers" s "\\]"
+  providers_key = "^" cliproxy "[.=]"
+}
+/^# >>> devtools cliproxy >>>/ { managed = 1; next }
+managed { if (/^# <<< devtools cliproxy <<</) managed = 0; next }
+{
+  # Lines inside a multi-line value keep the decision made for their key.
+  starts_entry = ml == "" && depth == 0
+  if (starts_entry && /^[[:space:]]*\[/) {
+    table = 1
+    in_provider = $0 ~ provider_header
+    in_providers = $0 ~ providers_header
+    replaced = in_provider
+  } else {
+    if (starts_entry) {
+      replaced = in_provider || (!table && $0 ~ ("^" s "(model|model_provider)" s "=")) \
+        || (!table && $0 ~ ("^" s "model_providers" s "\\." cliproxy "[.=]")) \
+        || (in_providers && $0 ~ providers_key)
+    }
+    scan($0)
+  }
+  if (replaced && $0 !~ /^[[:space:]]*(#|$)/) $0 = "# Replaced by devtools cliproxy: " $0
+}
+# Drop leading and trailing blank lines, so reruns do not add more.
+/^[[:space:]]*$/ { blanks = blanks "\n"; next }
+{ if (printed) printf "%s", blanks; blanks = ""; printed = 1; print }
+END { if (printed) print "" }
+AWK
+)"
+
 # Points Claude Code and Codex at the CLIProxyAPI proxy. The key is saved in
 # $SECRETS_FILE, which bash and zsh source, in Claude Code's settings, and in Codex's
 # config.toml. Uses $CLIPROXY_API_KEY or the saved key; asks on a terminal only if
@@ -360,19 +423,29 @@ configure_agent_proxy() {
   (umask 077 && printf 'export CLIPROXY_API_KEY=%q\n' "$key" | write_if_changed "$SECRETS_FILE")
   ensure_private_file "$SECRETS_FILE"
 
-  # Only the two env entries change; other settings are kept.
+  # Merge the two env entries into the existing settings; everything else is kept. An
+  # empty file counts as {}, and a file jq can't merge stops setup instead of being lost.
   settings="$HOME/.claude/settings.json"
   mkdir -p "$HOME/.claude"
-  [ -s "$settings" ] || echo '{}' >"$settings"
+  [ -e "$settings" ] || (umask 077 && touch "$settings")
+  ensure_private_file "$settings"
   tmp="$(mktemp)"
-  jq --arg url "$PROXY_URL" --arg key "$key" \
-    '.env.ANTHROPIC_BASE_URL = $url | .env.ANTHROPIC_AUTH_TOKEN = $key' "$settings" >"$tmp"
+  if ! jq -n --arg url "$PROXY_URL" --arg key "$key" '
+      [inputs] | (.[0] // {})
+      | if type != "object" then error("the top level is not an object")
+        elif (.env // {} | type) != "object" then error("env is not an object")
+        else .env.ANTHROPIC_BASE_URL = $url | .env.ANTHROPIC_AUTH_TOKEN = $key end
+    ' "$settings" >"$tmp"; then
+    rm -f "$tmp"
+    echo "Can't merge the proxy settings into $settings; fix it, then rerun." >&2
+    return 1
+  fi
   write_if_changed "$settings" <"$tmp"
   rm "$tmp"
-  ensure_private_file "$settings"
 
-  # Rewrite the managed blocks between the markers. The top-level keys must come before
-  # any table, and settings they replace are dropped so TOML doesn't see duplicate keys.
+  # Rewrite the managed blocks between the markers and keep everything else. The
+  # top-level keys must come before any table. User settings they replace are commented
+  # out rather than deleted, so they can be restored and TOML sees no duplicate keys.
   config="$HOME/.codex/config.toml"
   mkdir -p "$HOME/.codex"
   [ -e "$config" ] || (umask 077 && touch "$config")
@@ -388,17 +461,7 @@ model = "gpt-6.1-sol"
 # <<< devtools cliproxy <<<
 
 TOML
-    awk '
-      /^# >>> devtools cliproxy >>>/ { managed = 1; next }
-      managed { if (/^# <<< devtools cliproxy <<</) managed = 0; next }
-      /^[[:space:]]*\[/ { table = 1; cliproxy = /^[[:space:]]*\[model_providers\.cliproxy\]/ }
-      cliproxy { next }
-      !table && /^[[:space:]]*(model|model_provider)[[:space:]]*=/ { next }
-      # Drop leading and trailing blank lines, so reruns do not add more.
-      /^[[:space:]]*$/ { blanks = blanks "\n"; next }
-      { if (printed) printf "%s", blanks; blanks = ""; printed = 1; print }
-      END { if (printed) print "" }
-    ' "$config"
+    awk "$CODEX_CONFIG_AWK" "$config"
     cat <<TOML
 # >>> devtools cliproxy >>>
 [model_providers.cliproxy]

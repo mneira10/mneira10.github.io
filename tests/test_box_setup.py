@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 
@@ -180,6 +181,7 @@ class BoxSetupTest(unittest.TestCase):
         self.assertEqual(values["env"]["CUSTOM"], "kept")
         self.assertEqual(values["env"]["ANTHROPIC_AUTH_TOKEN"], "replacement-key")
         self.assertIn('[projects."/work"]\ntrust_level = "trusted"', config.read_text())
+        self.assertIn('# Replaced by devtools cliproxy: model = "previous"\n', config.read_text())
         self.assertEqual(config.read_text().count('model_provider = "cliproxy"'), 1)
         self.assertEqual(config.read_text().count('[model_providers.cliproxy]'), 1)
         self.assertIn('experimental_bearer_token = "replacement-key"', config.read_text())
@@ -189,6 +191,79 @@ class BoxSetupTest(unittest.TestCase):
         self.assertEqual(secrets.stat().st_mode & 0o777, 0o600)
         self.run_setup(CLIPROXY_API_KEY=None)
         self.assertEqual(self.restart_count(), 2)
+
+    def test_existing_codex_config_is_extended_not_replaced(self):
+        config = self.home / ".codex/config.toml"
+        config.parent.mkdir()
+        original = """# my settings
+model = "o3"  # mine
+instructions = \"\"\"
+[not a table]
+model = "inside a string"
+\"\"\"
+notify = [
+  ["notify-send", "Codex"],
+  ["echo"],
+]
+approval_policy = "never"
+
+[model_providers]
+cliproxy.name = "Old dotted"
+other.name = "Other"
+
+[model_providers.cliproxy]
+name = "Old"
+env_key = "OLD_KEY"
+
+[profiles.fast]
+model = "gpt-fast"
+"""
+        config.write_text(original)
+        self.run_setup()
+        text = config.read_text()
+        values = tomllib.loads(text)
+        self.assertEqual(values["model_provider"], "cliproxy")
+        self.assertEqual(values["instructions"], '[not a table]\nmodel = "inside a string"\n')
+        self.assertEqual(values["notify"], [["notify-send", "Codex"], ["echo"]])
+        self.assertEqual(values["approval_policy"], "never")
+        self.assertEqual(values["model_providers"]["other"], {"name": "Other"})
+        self.assertEqual(values["model_providers"]["cliproxy"]["experimental_bearer_token"], "test-key")
+        self.assertNotIn("env_key", values["model_providers"]["cliproxy"])
+        self.assertEqual(values["profiles"]["fast"]["model"], "gpt-fast")
+        for line in ('model = "o3"  # mine', 'cliproxy.name = "Old dotted"',
+                     "[model_providers.cliproxy]", 'env_key = "OLD_KEY"'):
+            self.assertIn("# Replaced by devtools cliproxy: " + line + "\n", text)
+        self.assertIn("# my settings\n", text)
+        self.run_setup(CLIPROXY_API_KEY=None)
+        self.assertEqual(config.read_text(), text)
+
+    def test_existing_claude_settings_are_merged_and_never_replaced(self):
+        settings = self.home / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text("  \n")
+        self.run_setup()
+        self.assertEqual(
+            json.loads(settings.read_text()),
+            {"env": {"ANTHROPIC_BASE_URL": "https://sweep-jawed-captivate.ngrok-free.dev",
+                     "ANTHROPIC_AUTH_TOKEN": "test-key"}},
+        )
+        for broken in ('{"theme": "dark",', '{"env": "not an object"}', '["not", "an object"]'):
+            settings.write_text(broken)
+            result = self.run_setup(succeeds=False)
+            self.assertIn("Can't merge the proxy settings", result.stderr)
+            self.assertEqual(settings.read_text(), broken)
+
+    def test_existing_skill_symlinks_are_backed_up(self):
+        personal = self.base / "personal-grill-me"
+        personal.mkdir()
+        link = self.home / ".claude/skills/grill-me"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(personal)
+        self.run_setup()
+        self.assertEqual(os.readlink(link), str(self.home / ".local/share/devtools/skills/grill-me"))
+        backups = list((self.home / ".local/share/devtools/skill-backups").iterdir())
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(os.readlink(backups[0] / "grill-me"), str(personal))
 
     def test_failed_restart_is_retried(self):
         self.run_setup(SETUP_FAIL_RESTART="1", succeeds=False)

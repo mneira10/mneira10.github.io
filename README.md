@@ -42,7 +42,7 @@ and `~/.claude/skills/`. Running the script from a checkout uses its bundled fil
 the `curl | bash` installation downloads them from this repo's `master` branch.
 Every run checks the bundled skills and replaces installed copies only when their
 contents change.
-Existing same-name directories are backed up under
+Existing same-name directories and symlinks are backed up under
 `~/.local/share/devtools/skill-backups/` before linking. Unrelated skills are preserved.
 
 - `upcodes-pr-review` keeps all review checks and guidance in one reference,
@@ -67,6 +67,14 @@ script restarts the Codex daemon when the proxy configuration changed or has not
 been applied in the current container/boot. Unchanged reruns skip the restart;
 failed restarts are retried on the next run. Older Codex versions print a reminder
 to restart manually.
+
+Existing agent configuration is extended, never replaced. In `~/.claude/settings.json`
+only `env.ANTHROPIC_BASE_URL` and `env.ANTHROPIC_AUTH_TOKEN` are set; an empty file
+counts as `{}`, and a file that can't be merged (invalid JSON, for example) stops setup
+unchanged. In `~/.codex/config.toml` the script owns only the blocks between its
+`devtools cliproxy` markers. User lines those blocks replace (the top-level `model` and
+`model_provider`, and any `cliproxy` provider) are commented out with a
+`# Replaced by devtools cliproxy:` prefix rather than deleted; everything else is kept.
 
 ### Git identity
 
