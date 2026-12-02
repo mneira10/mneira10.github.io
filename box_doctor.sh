@@ -365,6 +365,10 @@ check_proxy() {
     fail "Codex: $(tilde "$config") is missing" "$RERUN"
   else
     # model_provider is a top-level key, so it must come before the first table.
+    # Known limits: these checks treat any line starting with "[" as a table header,
+    # unlike box_setup.sh, which follows multi-line strings and arrays. That holds for
+    # files box_setup.sh wrote, because its block comes first. Profiles that set their
+    # own model_provider aren't checked.
     if awk '/^[[:space:]]*\[/ { exit }
         /^[[:space:]]*model_provider[[:space:]]*=[[:space:]]*"cliproxy"/ { found = 1 }
         END { exit !found }' "$config"; then

@@ -338,6 +338,13 @@ AGENT_PROXY_CONFIGURED=0
 # Copies ~/.codex/config.toml without the devtools blocks, commenting out the user lines
 # they replace: top-level model and model_provider, and any cliproxy provider. It
 # follows strings and multi-line values, so only real keys and table headers count.
+# Known limits, all rare, since it is not a full TOML parser:
+# - A quoted top-level key ("model" = ...), an inline provider table
+#   (model_providers = { cliproxy = {...} }) or a multi-line string closed by extra
+#   quotes ("""") isn't recognized, so the result can contain duplicate keys.
+# - Sub-tables such as [model_providers.cliproxy.http_headers] are kept, so they merge
+#   into the managed cliproxy provider.
+# - Tested with GNU awk, including --posix, but not with mawk.
 CODEX_CONFIG_AWK="$(cat <<'AWK'
 # Updates ml (the open multi-line string delimiter) and depth (open brackets) after line.
 function scan(line,   i, n, c) {
@@ -446,6 +453,14 @@ configure_agent_proxy() {
   # Rewrite the managed blocks between the markers and keep everything else. The
   # top-level keys must come before any table. User settings they replace are commented
   # out rather than deleted, so they can be restored and TOML sees no duplicate keys.
+  # Known limits:
+  # - Only the top-level provider is set. A profile with its own model_provider or
+  #   model still wins when it is active (a top-level profile = "..." or --profile).
+  # - The top-level model is always gpt-6.1-sol. An uncommented user model is
+  #   commented out again on the next run.
+  # - Nothing removes the managed blocks or restores the commented lines when the
+  #   proxy is no longer wanted; that is a manual edit.
+  # - experimental_bearer_token is an experimental Codex setting and may change.
   config="$HOME/.codex/config.toml"
   mkdir -p "$HOME/.codex"
   [ -e "$config" ] || (umask 077 && touch "$config")
